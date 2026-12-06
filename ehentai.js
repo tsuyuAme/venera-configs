@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.2.0"
+    version = "1.2.1"
 
     minAppVersion = "1.5.3"
 
@@ -221,6 +221,91 @@ class Ehentai extends ComicSource {
      * @param isLeaderBoard {boolean}
      * @returns {Promise<{comics: Comic[], next: string?}>}
      */
+
+    /// App may pass next token "__seek__:yyyy-MM-dd" to jump by date (EH official seek=).
+    enableDateSeek = true
+
+    parseSeekToken(next) {
+        if (typeof next === "string" && next.indexOf("__seek__:") === 0) {
+            return { seek: next.substring(9), next: null };
+        }
+        return { seek: null, next: next };
+    }
+
+    appendSeek(url, seek) {
+        if (!seek) return url;
+        let sep = url.indexOf("?") >= 0 ? "&" : "?";
+        return url + sep + "seek=" + encodeURIComponent(seek);
+    }
+
+    /**
+     * Artist/author from EH tag titles (e.g. "artist:foo"), shown in the list
+     * "作者" row. Galleries without artist/author fall back to the group
+     * (circle) name; galleries with neither stay empty (row is hidden).
+     */
+    authorsFromTags(tags) {
+        let names = [];
+        for (let tag of tags || []) {
+            let i = tag.indexOf(":");
+            if (i < 0) continue;
+            let ns = tag.substring(0, i).trim().toLowerCase();
+            if (ns === "artist" || ns === "author") {
+                let v = tag.substring(i + 1).trim();
+                if (v && names.indexOf(v) < 0) names.push(v);
+            }
+        }
+        if (names.length === 0) {
+            for (let tag of tags || []) {
+                let i = tag.indexOf(":");
+                if (i < 0) continue;
+                let ns = tag.substring(0, i).trim().toLowerCase();
+                if (ns === "group") {
+                    let v = tag.substring(i + 1).trim();
+                    if (v && names.indexOf(v) < 0) names.push(v);
+                }
+            }
+        }
+        return names;
+    }
+
+    /**
+     * List-card Comic: real artists as subtitle, upload time as time: tag,
+     * no maxPage (hides 页数). Uploader kept only as uploader: tag.
+     */
+    listComic(args) {
+        let tags = Array.isArray(args.tags) ? args.tags.slice() : [];
+        let authors = this.authorsFromTags(tags);
+        let time = args.time;
+        if (time && time !== "Unknown") {
+            let hasTime = tags.some((tag) => {
+                let ns = tag.split(":")[0].trim().toLowerCase();
+                return ns === "time" || ns === "date" || ns === "update";
+            });
+            if (!hasTime) {
+                tags.push("time:" + time);
+            }
+        }
+        let uploader = args.uploader;
+        if (uploader && uploader !== "Unknown" && uploader !== "") {
+            let hasUp = tags.some((tag) =>
+                tag.toLowerCase().indexOf("uploader:") === 0
+            );
+            if (!hasUp) {
+                tags.push("uploader:" + uploader);
+            }
+        }
+        return new Comic({
+            id: args.id,
+            title: args.title,
+            subTitle: authors.length > 0 ? authors.join(", ") : "",
+            cover: args.cover,
+            tags: tags,
+            description: time && time !== "Unknown" ? time : "",
+            stars: args.stars,
+            language: args.language || null,
+        });
+    }
+
     async getGalleries(url, isLeaderBoard) {
         try {
             this.checkEHEvent();
@@ -284,16 +369,15 @@ class Ehentai extends ComicSource {
                     }
                     tags.push(tag)
                 }
-                galleries.push(new Comic({
+                galleries.push(this.listComic({
                     id: link,
                     title: title,
-                    subTitle: uploader,
                     cover: cover,
                     tags: tags,
-                    description: time,
+                    time: time,
                     stars: stars,
-                    maxPage: pages,
-                    language: language
+                    language: language,
+                    uploader: uploader,
                 }));
             } catch(e) {
             }
@@ -310,13 +394,14 @@ class Ehentai extends ComicSource {
                 let stars = this.getStarsFromPosition(item.querySelector("div.gl5t > div > div.ir")?.attributes["style"] ?? "");
                 let link = item.querySelector("a")?.attributes["href"] ?? "";
                 let pages = Number(item.querySelectorAll("div.gl5t > div > div").find((element) => element.text.includes("page"))?.text.match(/\d+/)[0] ?? "0");
-                galleries.push(new Comic({
+                galleries.push(this.listComic({
                     id: link,
                     title: title,
                     cover: coverPath,
-                    description: time,
+                    tags: [],
+                    time: time,
                     stars: stars,
-                    maxPage: pages,
+                    uploader: "",
                 }));
             } catch (e) {
                 //忽视
@@ -336,16 +421,15 @@ class Ehentai extends ComicSource {
                 let tags = item.querySelectorAll('div.gt, div.gtl').map((e) => e.attributes["title"] ?? "");
                 let pages = Number(item.querySelectorAll("td.gl2e > div > div.gl3e > div").find((element) => element.text.includes("page"))?.text.match(/\d+/)[0] ?? "");
                 let language = tags.find((e) => e.startsWith("language:") && !e.includes('translated'))?.split(":")[1].trim() ?? null;
-                galleries.push(new Comic({
+                galleries.push(this.listComic({
                     id: link,
                     title: title,
-                    subTitle: uploader,
                     cover: coverPath,
                     tags: tags,
-                    description: time,
+                    time: time,
                     stars: stars,
-                    maxPage: pages,
-                    language: language
+                    language: language,
+                    uploader: uploader,
                 }))
             } catch (e) {
                 //忽视
@@ -365,13 +449,14 @@ class Ehentai extends ComicSource {
                 }
                 let stars = this.getStarsFromPosition(item.querySelector("td.gl4m > div.ir")?.attributes["style"] ?? "");
                 let link = item.querySelector("td.gl3m > a")?.attributes["href"] ?? "";
-                galleries.push(new Comic({
+                galleries.push(this.listComic({
                     id: link,
                     title: title,
-                    subTitle: uploader,
                     cover: coverPath,
-                    description: time,
+                    tags: [],
+                    time: time,
                     stars: stars,
+                    uploader: uploader,
                 }))
             } catch (e) {
                 //忽视
@@ -398,7 +483,9 @@ class Ehentai extends ComicSource {
             type: "multiPageComicList",
 
             loadNext: (next) => {
-                return this.getGalleries(next ?? this.baseUrl, false);
+                let parsed = this.parseSeekToken(next);
+                let url = this.appendSeek(this.baseUrl, parsed.seek);
+                return this.getGalleries(parsed.next ?? url, false);
             }
         },
         {
@@ -410,7 +497,9 @@ class Ehentai extends ComicSource {
             type: "multiPageComicList",
 
             loadNext: (next) => {
-                return this.getGalleries(next ?? `${this.baseUrl}/popular`, false);
+                let parsed = this.parseSeekToken(next);
+                let url = this.appendSeek(`${this.baseUrl}/popular`, parsed.seek);
+                return this.getGalleries(parsed.next ?? url, false);
             }
         },
         {
@@ -429,7 +518,9 @@ class Ehentai extends ComicSource {
                         next: null
                     };
                 }
-                return this.getGalleries(next ?? `${this.baseUrl}/watched`, false);
+                let parsed = this.parseSeekToken(next);
+                let url = this.appendSeek(`${this.baseUrl}/watched`, parsed.seek);
+                return this.getGalleries(parsed.next ?? url, false);
             }
         },
     ]
@@ -485,6 +576,9 @@ class Ehentai extends ComicSource {
          * @returns {Promise<{comics: Comic[], maxPage: number}>}
          */
         loadNext: async (keyword, options, next) => {
+            let parsed = this.parseSeekToken(next);
+            next = parsed.next;
+            let seek = parsed.seek;
             let category = JSON.parse(options[0]);
             let stars = options[1];
             let language = options[2];
@@ -505,6 +599,7 @@ class Ehentai extends ComicSource {
             if(stars) {
                 url += `&f_srdd=${stars}`
             }
+            url = this.appendSeek(url, seek);
             return this.getGalleries(next ?? url, false);
         },
 
@@ -657,10 +752,14 @@ class Ehentai extends ComicSource {
             }
         },
         loadNext: async (next, folder) => {
+            let parsed = this.parseSeekToken(next);
+            next = parsed.next;
+            let seek = parsed.seek;
             let url = `${this.baseUrl}/favorites.php`;
             if(folder !== '-1') {
                 url += `?favcat=${folder}`
             }
+            url = this.appendSeek(url, seek);
             return this.getGalleries(next ?? url, false);
         }
     }
@@ -714,15 +813,31 @@ class Ehentai extends ComicSource {
 
             let tags = new Map();
             for(let tr of document.querySelectorAll("div#taglist > table > tbody > tr")) {
-                tags.set(
-                    tr.children[0].text.substring(0, tr.children[0].text.length - 1),
-                    tr.children[1].children.map((e) =>
-                        e.children[0]
-                        .attributes["onclick"]
-                        .split(":")[1]
-                        .split("'")[0]
-                    )
-                )
+                try {
+                    let ns = tr.children[0].text.trim();
+                    ns = ns.substring(0, ns.length - 1);
+                    let values = tr.children[1].children.map((e) => {
+                        // onclick 缺失/节点结构变化的兼容：优先 onclick（完整 ns:value），
+                        // 回退 title 属性，再回退文本
+                        let el = e.children.length > 0 ? e.children[0] : e;
+                        let raw = el.attributes["onclick"] ?? e.attributes["onclick"];
+                        if (raw) {
+                            let part = raw.split(":")[1];
+                            if (part !== undefined) {
+                                let v = part.split("'")[0];
+                                if (v) return v;
+                            }
+                        }
+                        let title = el.attributes["title"] ?? e.attributes["title"];
+                        if (title && title.includes(":")) {
+                            return title.substring(title.indexOf(":") + 1);
+                        }
+                        return (el.text ?? e.text ?? "").trim();
+                    });
+                    if (ns) {
+                        tags.set(ns, values);
+                    }
+                } catch (e) {}
             }
 
             let maxPage = "1"
@@ -760,7 +875,21 @@ class Ehentai extends ComicSource {
             if (uploader) {
                 tags.set("uploader", [uploader]);
             }
-            
+
+            // 没有作者但有社团（group）时，把社团名移入 author 命名空间：
+            // 详情页会显示在"作者"栏（从"标签"行移走）。两者都没有就保持
+            // 原样——App 端不会再回退到 subTitle/uploader，作者行直接隐藏。
+            if(![...tags.keys()].some((k) => {
+                let key = k.toLowerCase();
+                return key === "artist" || key === "author";
+            })) {
+                let group = tags.get("group")?.[0];
+                if (group) {
+                    tags.delete("group");
+                    tags.set("author", [group]);
+                }
+            }
+
             let time = document.querySelector("div#gdd > table > tbody > tr > td.gdt2").text
 
             let script = document.querySelectorAll("script").find((e) => e.text.includes("var token"));
@@ -786,7 +915,7 @@ class Ehentai extends ComicSource {
                 stars: stars,
                 maxPage: Number(maxPage),
                 isFavorite: isFavorited,
-               // uploader: uploader,
+                uploader: uploader,
                 uploadTime: time,
                 url: id,
                 comments: comments.comments,
