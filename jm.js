@@ -7,7 +7,7 @@ class JM extends ComicSource {
     // unique id of the source
     key = "jm"
 
-    version = "1.4.0"
+    version = "1.4.2"
 
     minAppVersion = "1.5.0"
 
@@ -206,14 +206,42 @@ class JM extends ComicSource {
         let id = comic.id.toString()
         let author = comic.author
         let title = comic.name
-        let description = comic.description ?? ""
         let cover = this.getCoverUrl(id)
-        let tags =[]
-        if(comic["category"]["title"]) {
-            tags.push(comic["category"]["title"])
+        let tags = []
+        try {
+            if (comic["category"] && comic["category"]["title"]) {
+                tags.push(comic["category"]["title"])
+            }
+            if (comic["category_sub"] && comic["category_sub"]["title"]) {
+                tags.push(comic["category_sub"]["title"])
+            }
+        } catch (e) {}
+        if (Array.isArray(comic.tags)) {
+            for (let t of comic.tags) {
+                if (typeof t === "string" && t) tags.push(t)
+                else if (t && t.name) tags.push(t.name)
+                else if (t && t.tag) tags.push(t.tag)
+            }
         }
-        if(comic["category_sub"]["title"]) {
-            tags.push(comic["category_sub"]["title"])
+        // Footer time via time: tag (EH-compatible).
+        let timeStr = ""
+        let ts = comic.update_at ?? comic.updated_at ?? comic.addtime ?? comic.public_date
+        if (ts != null && ts !== "") {
+            let n = Number(ts)
+            let d
+            if (!Number.isNaN(n) && n > 1e12) d = new Date(n)
+            else if (!Number.isNaN(n) && n > 1e9) d = new Date(n * 1000)
+            else d = new Date(ts)
+            if (!Number.isNaN(d.getTime())) {
+                timeStr = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+            }
+        }
+        if (timeStr) {
+            let hasTime = tags.some(t => {
+                let ns = String(t).split(":")[0].trim().toLowerCase()
+                return ns === "time" || ns === "date" || ns === "update"
+            })
+            if (!hasTime) tags.push("time:" + timeStr)
         }
         return new Comic({
             id: id,
@@ -221,10 +249,9 @@ class JM extends ComicSource {
             subTitle: author,
             cover: cover,
             tags: tags,
-            description: description
+            description: timeStr || (comic.description ?? "")
         })
     }
-
     /**
      *
      * @param input {string}

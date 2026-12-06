@@ -3,7 +3,7 @@ class Picacg extends ComicSource {
 
     key = "picacg"
 
-    version = "1.0.6"
+    version = "1.0.8"
 
     minAppVersion = "1.0.0"
 
@@ -92,17 +92,32 @@ class Picacg extends ComicSource {
         let tags = []
         tags.push(...(comic.tags ?? []))
         tags.push(...(comic.categories ?? []))
+        // List footer only reads time:/date: tags (same as EH), not plain description.
+        let timeStr = ""
+        let raw = comic.updated_at || comic.updatedAt || comic.created_at
+        if (raw) {
+            let d = new Date(raw)
+            if (!Number.isNaN(d.getTime())) {
+                timeStr = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`
+            }
+        }
+        if (timeStr) {
+            let hasTime = tags.some(t => {
+                let ns = String(t).split(":")[0].trim().toLowerCase()
+                return ns === "time" || ns === "date" || ns === "update"
+            })
+            if (!hasTime) tags.push("time:" + timeStr)
+        }
         return new Comic({
             id: comic._id,
             title: comic.title,
             subTitle: comic.author,
             cover: comic.thumb.fileServer + '/static/' + comic.thumb.path,
             tags: tags,
-            description: `${comic.totalLikes ?? comic.likesCount} likes`,
+            description: timeStr || `${comic.totalLikes ?? comic.likesCount ?? 0} likes`,
             maxPage: comic.pagesCount,
         })
     }
-
     explore = [
         {
             title: "Picacg Random",

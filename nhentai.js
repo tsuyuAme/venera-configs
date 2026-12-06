@@ -7,7 +7,7 @@ class Nhentai extends ComicSource {
     // unique id of the source
     key = "nhentai"
 
-    version = "1.1.0"
+    version = "1.1.1"
 
     minAppVersion = "1.0.0"
 
@@ -195,13 +195,41 @@ class Nhentai extends ComicSource {
             }
         }
 
+        let artists = []
+        if (item.tags && item.tags.length) {
+            for (let tag of item.tags) {
+                if ((tag.type || "").toLowerCase() === "artist" && tag.name) {
+                    artists.push(tag.name)
+                }
+            }
+        }
+        let timeStr = ""
+        if (item.upload_date != null) {
+            let formatted = this.formatTimestamp(item.upload_date)
+            if (formatted) timeStr = formatted.split(" ")[0]
+        }
+        // Footer only reads namespaced time tags (EH style).
+        if (timeStr) {
+            let hasTime = tagsRes.some(t => {
+                let ns = String(t).split(":")[0].trim().toLowerCase()
+                return ns === "time" || ns === "date" || ns === "update"
+            })
+            if (!hasTime) tagsRes.push("time:" + timeStr)
+        }
+        if (lang) {
+            let hasLang = tagsRes.some(t => {
+                let ns = String(t).split(":")[0].trim().toLowerCase()
+                return ns === "language" || ns === "lang"
+            })
+            if (!hasLang) tagsRes.push("language:" + lang)
+        }
         return new Comic({
             id: String(item.id),
             title: item.english_title || item.japanese_title || String(item.id),
-            subtitle: "",
+            subtitle: artists.join(", "),
             cover: this.toAbsoluteMediaUrl(item.thumbnail, true),
             tags: tagsRes,
-            description: String(item.id),
+            description: timeStr || String(item.id),
             language: lang,
             maxPage: item.num_pages || 0
         })
