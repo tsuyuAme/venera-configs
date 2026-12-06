@@ -3,7 +3,7 @@
         "name": "拷贝漫画",
         "fileName": "copy_manga.js",
         "key": "copy_manga",
-        "version": "1.4.3"
+        "version": "1.4.11"
     },
     {
         "name": "拷贝漫画(多账号)",
@@ -46,7 +46,7 @@
         "name": "ehentai",
         "fileName": "ehentai.js",
         "key": "ehentai",
-        "version": "1.1.8"
+        "version": "1.2.1"
     },
     {
         "name": "禁漫天堂",
@@ -59,9 +59,15 @@
         "name": "MangaDex",
         "fileName": "manga_dex.js",
         "key": "manga_dex",
-        "version": "1.2.0",
+        "version": "1.3.6",
         "description": "Forum login and comments are supported."
     },
+	{
+		"name": "WeLoMa", 
+		"fileName": "weloma.js", 
+		"key": "weloma", 
+		"version": "1.1.4"
+	},
     {
         "name": "爱看漫",
         "fileName": "ikmmh.js",
