@@ -25,7 +25,7 @@ class CopyManga extends ComicSource {
 
     minAppVersion = "1.6.0"
 
-    url = "https://raw.githubusercontent.com/ccbkv/venera-configs/main/copy_manga.js"
+    url = "https://raw.githubusercontent.com/tsuyuAme/venera-configs/main/copy_manga.js"
 
     async getReqID() {
         if (this.copyRegion === "0") {

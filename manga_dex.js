@@ -18,7 +18,7 @@ class MangaDex extends ComicSource {
     ua = "venera-manga_dex/1.3.6"
 
     // update url
-    url = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/manga_dex.js"
+    url = "https://raw.githubusercontent.com/tsuyuAme/venera-configs/main/manga_dex.js"
 
     comicsPerPage = 20
 
