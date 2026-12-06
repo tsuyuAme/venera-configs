@@ -8,9 +8,14 @@ class MangaDex extends ComicSource {
     // unique id of the source
     key = "manga_dex"
 
-    version = "1.2.0"
+    version = "1.3.6"
 
     minAppVersion = "1.6.0"
+
+    // MangaDex deployed a POWBlock browser-verification challenge which blocks
+    // requests spoofing a browser User-Agent. A non-browser UA passes through
+    // and gets normal JSON responses.
+    ua = "venera-manga_dex/1.3.6"
 
     // update url
     url = "https://cdn.jsdelivr.net/gh/venera-app/venera-configs@main/manga_dex.js"
@@ -102,7 +107,7 @@ class MangaDex extends ComicSource {
             if (page && page > 1) {
                 popularUrl += `&offset=${(page - 1) * this.comicsPerPage}`
             }
-            let res = await fetch(popularUrl)
+            let res = await this.mdFetch(popularUrl)
             let data = await res.json()
             let total = data['total']
             let maxPage = Math.ceil(total / this.comicsPerPage)
@@ -126,7 +131,7 @@ class MangaDex extends ComicSource {
             if (page && page > 1) {
                 recentUrl += `&offset=${(page - 1) * this.comicsPerPage}`
             }
-            let res = await fetch(recentUrl)
+            let res = await this.mdFetch(recentUrl)
             let data = await res.json()
             let total = data['total']
             let maxPage = Math.ceil(total / this.comicsPerPage)
@@ -152,7 +157,7 @@ class MangaDex extends ComicSource {
             if (page && page > 1) {
                 updatedUrl += `&offset=${(page - 1) * this.comicsPerPage}`
             }
-            let res = await fetch(updatedUrl)
+            let res = await this.mdFetch(updatedUrl)
             let data = await res.json()
             let total = data['total']
             let maxPage = Math.ceil(total / this.comicsPerPage)
@@ -167,15 +172,165 @@ class MangaDex extends ComicSource {
         }
     }
 
-    // MangaDex forum comments use the web session for authentication.
+    // MangaDex API login (Personal Client) for Follows / network favorites.
+    // Forum webview login removed to avoid blank login page when both modes exist.
     account = {
-        loginWithWebview: {
-            url: "https://forums.mangadex.org/login/",
-            checkStatus: (url, title) => {
-                return url.startsWith("https://forums.mangadex.org/") && !url.includes("/login")
+        login: async (username, password) => {
+            let clientId = (this.loadSetting("client_id") || "").trim()
+            let clientSecret = (this.loadSetting("client_secret") || "").trim()
+            if (!clientId || !clientSecret) {
+                throw "Please set Personal Client ID and Secret in source settings first."
             }
+            let body =
+                "grant_type=password" +
+                "&username=" + encodeURIComponent(username) +
+                "&password=" + encodeURIComponent(password) +
+                "&client_id=" + encodeURIComponent(clientId) +
+                "&client_secret=" + encodeURIComponent(clientSecret)
+            let res = await Network.post(
+                "https://auth.mangadex.org/realms/mangadex/protocol/openid-connect/token",
+                {
+                    "Content-Type": "application/x-www-form-urlencoded",
+                    "Accept": "application/json",
+                    "User-Agent": this.ua,
+                },
+                body
+            )
+            if (res.status !== 200) {
+                let msg = String(res.body || res.status)
+                try {
+                    let j = JSON.parse(res.body)
+                    msg = j.error_description || j.error || msg
+                } catch (e) {}
+                throw "Login failed: " + msg
+            }
+            let data = JSON.parse(res.body)
+            if (!data.access_token) {
+                throw "Login failed: no access_token"
+            }
+            this.saveData("md_access_token", data.access_token)
+            this.saveData("md_refresh_token", data.refresh_token || "")
+            let expiresIn = Number(data.expires_in) || 900
+            this.saveData("md_token_expires_at", String(Date.now() + (expiresIn - 60) * 1000))
+            // Required for App isLogged + reLogin
+            this.saveData("account", [username, password])
+            return "ok"
         },
-        logout: () => Network.deleteCookies("https://forums.mangadex.org/")
+        logout: () => {
+            this.deleteData("md_access_token")
+            this.deleteData("md_refresh_token")
+            this.deleteData("md_token_expires_at")
+            this.deleteData("account")
+        },
+        registerWebsite: "https://mangadex.org/account/signup"
+    }
+
+    async ensureAccessToken() {
+        let token = this.loadData("md_access_token")
+        let exp = Number(this.loadData("md_token_expires_at") || 0)
+        if (token && Date.now() < exp) {
+            return token
+        }
+        let refresh = this.loadData("md_refresh_token")
+        let clientId = (this.loadSetting("client_id") || "").trim()
+        let clientSecret = (this.loadSetting("client_secret") || "").trim()
+        if (refresh && clientId && clientSecret) {
+            try {
+                let body =
+                    "grant_type=refresh_token" +
+                    "&refresh_token=" + encodeURIComponent(refresh) +
+                    "&client_id=" + encodeURIComponent(clientId) +
+                    "&client_secret=" + encodeURIComponent(clientSecret)
+                let res = await Network.post(
+                    "https://auth.mangadex.org/realms/mangadex/protocol/openid-connect/token",
+                    {
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "Accept": "application/json",
+                        "User-Agent": this.ua,
+                    },
+                    body
+                )
+                if (res.status === 200) {
+                    let data = JSON.parse(res.body)
+                    if (data.access_token) {
+                        this.saveData("md_access_token", data.access_token)
+                        if (data.refresh_token) {
+                            this.saveData("md_refresh_token", data.refresh_token)
+                        }
+                        let expiresIn = Number(data.expires_in) || 900
+                        this.saveData("md_token_expires_at", String(Date.now() + (expiresIn - 60) * 1000))
+                        return data.access_token
+                    }
+                }
+            } catch (e) {}
+        }
+        let acc = this.loadData("account")
+        if (!Array.isArray(acc) || acc.length < 2) {
+            throw "Login expired"
+        }
+        await this.account.login(acc[0], acc[1])
+        token = this.loadData("md_access_token")
+        if (!token) {
+            throw "Login expired"
+        }
+        return token
+    }
+
+    authHeaders(token) {
+        return {
+            "Authorization": "Bearer " + token,
+            "Accept": "application/json",
+            "User-Agent": this.ua,
+        }
+    }
+
+    // fetch with a non-browser User-Agent to bypass POWBlock challenge
+    async mdFetch(url, options) {
+        options = options || {}
+        options.headers = Object.assign({ "User-Agent": this.ua }, options.headers || {})
+        return await fetch(url, options)
+    }
+
+    favorites = {
+        multiFolder: false,
+        addOrDelFavorite: async (comicId, folderId, isAdding) => {
+            let token = await this.ensureAccessToken()
+            let url = "https://api.mangadex.org/manga/" + comicId + "/follow"
+            let res
+            if (isAdding) {
+                res = await Network.post(url, this.authHeaders(token), "")
+            } else {
+                res = await Network.delete(url, this.authHeaders(token))
+            }
+            if (res.status === 401) {
+                throw "Login expired"
+            }
+            if (res.status !== 200) {
+                throw "Favorite failed: " + res.status
+            }
+            return "ok"
+        },
+        loadComics: async (page, folder) => {
+            let token = await this.ensureAccessToken()
+            let limit = this.comicsPerPage || 20
+            let offset = (page - 1) * limit
+            let url =
+                "https://api.mangadex.org/user/follows/manga?limit=" + limit +
+                "&offset=" + offset +
+                "&includes[]=cover_art&includes[]=author&includes[]=artist"
+            let res = await Network.get(url, this.authHeaders(token))
+            if (res.status === 401) {
+                throw "Login expired"
+            }
+            if (res.status !== 200) {
+                throw "Load favorites failed: " + res.status
+            }
+            let data = JSON.parse(res.body)
+            let comics = (data.data || []).map((e) => this.api.parseComic(e))
+            let total = data.total || 0
+            let maxPage = Math.max(1, Math.ceil(total / limit))
+            return { comics: comics, maxPage: maxPage }
+        }
     }
 
     // explore page list
@@ -327,7 +482,7 @@ class MangaDex extends ComicSource {
             }
 
             let url = `https://api.mangadex.org/manga?${params.join("&")}`
-            let res = await fetch(url)
+            let res = await this.mdFetch(url)
             if (!res.ok) {
                 throw new Error("Network response was not ok")
             }
@@ -456,7 +611,7 @@ class MangaDex extends ComicSource {
                 if (keyword !== "")
                     url += `&title=${keyword}`
             }
-            let res = await fetch(url)
+            let res = await this.mdFetch(url)
             if (!res.ok) {
                 throw new Error("Network response was not ok")
             }
@@ -517,7 +672,7 @@ class MangaDex extends ComicSource {
     /// single comic related
     comic = {
         getComic: async (id) => {
-            let res = await fetch(`https://api.mangadex.org/manga/${id}?includes[]=cover_art&includes[]=artist&includes[]=author`)
+            let res = await this.mdFetch(`https://api.mangadex.org/manga/${id}?includes[]=cover_art&includes[]=artist&includes[]=author`)
             if (!res.ok) {
                 throw new Error("Network response was not ok")
             }
@@ -526,60 +681,70 @@ class MangaDex extends ComicSource {
 
         },
         getChapters: async (id) => {
-            // MangaDex caps feed responses at 500 items. Walk every page so
-            // long-running series do not lose chapters or update markers.
+            // Grouping modes (source setting chapter_group):
+            // - language (default): tabs = EN / ZH / JA ... fewer tabs
+            // - volume_lang: old "Volume N - EN" (many tabs)
+            // - flat: one list, title has [EN] prefix
+            let groupMode = this.loadSetting("chapter_group") || "language"
+            let langFilterRaw = (this.loadSetting("chapter_languages") || "").trim()
+            let langFilter = []
+            if (langFilterRaw) {
+                langFilter = langFilterRaw.split(/[,， ]+/).map(s => s.trim().toLowerCase()).filter(Boolean)
+            }
+
             let chapters = new Map()
+            let flat = new Map()
             let offset = 0
             let latest = null
             while (true) {
                 let url = `https://api.mangadex.org/manga/${id}/feed?limit=500&offset=${offset}&order[chapter]=asc&order[updatedAt]=asc`
-                let res = await fetch(url)
+                for (let lang of langFilter) {
+                    url += `&translatedLanguage[]=${encodeURIComponent(lang)}`
+                }
+                let res = await this.mdFetch(url)
                 if (!res.ok) {
                     throw new Error("Network response was not ok")
                 }
                 let data = await res.json()
                 for (let chapter of data['data'] || []) {
-                let id = chapter['id']
-                let chapterId = chapter['attributes']['chapter'] ?? "Oneshot"
-                let title = chapter['attributes']['title']
-                let language = chapter['attributes']['translatedLanguage'] || "und"
-                let languageLabel = this.comic.languageLabel(language)
-                if (title) {
-                    title = `${chapterId}: ${title}`
-                } else {
-                    title = `${chapterId}`
-                }
-                let volume = chapter['attributes']['volume']
-                if (volume) {
-                    volume = `Volume ${volume}`
-                } else {
-                    volume = "No Volume"
-                }
-                // Keep translations separate so selecting a chapter never
-                // silently switches to another language/version.
-                let groupName = `${volume} - ${languageLabel}`
-                if (chapters.get(groupName) === undefined) {
-                    chapters.set(groupName, new Map())
-                }
-                chapters.get(groupName).set(id, title)
-                let attrs = chapter['attributes']
-                let markerTime = attrs['publishedAt'] || attrs['updatedAt'] || ""
-                // Keep the identity compact while retaining enough detail to
-                // distinguish multiple translations published on one day.
-                let markerDate = markerTime ? markerTime.substring(0, 10) : ""
-                let marker = `${markerDate}|${id}|${language}`
-                if (latest == null || markerTime >= latest.time) {
-                    latest = {time: markerTime, marker: marker}
-                }
+                    let cid = chapter['id']
+                    let chapterId = chapter['attributes']['chapter'] ?? "Oneshot"
+                    let rawTitle = chapter['attributes']['title']
+                    let language = chapter['attributes']['translatedLanguage'] || "und"
+                    let languageLabel = this.comic.languageLabel(language)
+                    let vol = chapter['attributes']['volume']
+
+                    // 标题只显示话数
+                    let baseTitle = String(chapterId)
+
+                    if (groupMode === "flat") {
+                        flat.set(cid, `[${languageLabel}] ${baseTitle}`)
+                    } else if (groupMode === "volume_lang") {
+                        let volume = vol ? `Volume ${vol}` : "No Volume"
+                        let groupName = `${volume} - ${languageLabel}`
+                        if (!chapters.get(groupName)) chapters.set(groupName, new Map())
+                        chapters.get(groupName).set(cid, baseTitle)
+                    } else {
+                        let groupName = languageLabel
+                        if (!chapters.get(groupName)) chapters.set(groupName, new Map())
+                        chapters.get(groupName).set(cid, baseTitle)
+                    }
+
+                    let attrs = chapter['attributes']
+                    let markerTime = attrs['publishedAt'] || attrs['updatedAt'] || ""
+                    let markerDate = markerTime ? markerTime.substring(0, 10) : ""
+                    let marker = `${markerDate}|${cid}|${language}`
+                    if (latest == null || markerTime >= latest.time) {
+                        latest = {time: markerTime, marker: marker}
+                    }
                 }
                 let page = data['data'] || []
                 offset += page.length
                 if (page.length === 0 || offset >= (data['total'] || offset)) break
             }
-            // Keep the marker attached to this result instead of a shared
-            // source field; follow-updates checks several comics in parallel.
-            chapters.latestChapterMarker = latest?.marker
-            return chapters
+            let result = groupMode === "flat" ? flat : chapters
+            result.latestChapterMarker = latest?.marker
+            return result
         },
         languageLabel: (language) => {
             let normalized = (language || "und").toLowerCase()
@@ -591,7 +756,7 @@ class MangaDex extends ComicSource {
             return labels[normalized] || normalized.toUpperCase()
         },
         getStats: async (id) => {
-            let res = await fetch(`https://api.mangadex.org/statistics/manga/${id}`)
+            let res = await this.mdFetch(`https://api.mangadex.org/statistics/manga/${id}`)
             if (!res.ok) {
                 throw new Error("Network response was not ok")
             }
@@ -623,6 +788,19 @@ class MangaDex extends ComicSource {
                 // chapter/update check fail when the endpoint is unavailable.
             }
 
+            let isFavorite = null
+            try {
+                if (this.loadData("md_access_token") || this.loadData("account")) {
+                    let token = await this.ensureAccessToken()
+                    let fr = await Network.get(
+                        "https://api.mangadex.org/user/follows/manga/" + id,
+                        this.authHeaders(token)
+                    )
+                    if (fr.status === 200) isFavorite = true
+                    else if (fr.status === 404) isFavorite = false
+                }
+            } catch (e) {}
+
             return new ComicDetails({
                 id: comic.id,
                 title: comic.title,
@@ -643,6 +821,7 @@ class MangaDex extends ComicSource {
                 chapters: chapters,
                 stars: (stats.rating || 0) / 2,
                 url: `https://mangadex.org/title/${comic.id}`,
+                isFavorite: isFavorite,
             })
         },
 
@@ -666,7 +845,7 @@ class MangaDex extends ComicSource {
             if (!epId) {
                 throw new Error("No chapter id provided")
             }
-            let res = await fetch(`https://api.mangadex.org/at-home/server/${epId}`)
+            let res = await this.mdFetch(`https://api.mangadex.org/at-home/server/${epId}`)
             if (!res.ok) {
                 throw new Error("Network response was not ok")
             }
@@ -702,10 +881,22 @@ class MangaDex extends ComicSource {
                 images: images
             }
         },
+        // Covers/thumbnails are loaded through a separate config function
+        // (comic.onThumbnailLoad). Without it the app falls back to a browser
+        // UA, which gets blocked by MangaDex's POWBlock challenge.
+        onThumbnailLoad: (url) => {
+            return {
+                headers: {
+                    'Referer': 'https://mangadex.org/',
+                    'User-Agent': this.ua,
+                }
+            }
+        },
         onImageLoad: (url) => {
             let headers = {
                 'Referer': 'https://mangadex.org/',
                 'Origin': 'https://mangadex.org',
+                'User-Agent': this.ua,
             }
             let makeConfig = (target, seen) => {
                 let fallback = this.imageFallbacks?.[target]
@@ -741,7 +932,7 @@ class MangaDex extends ComicSource {
                 return { comments: [], maxPage: 1 };
             }
             let url = `https://forums.mangadex.org/threads/${threadId}/page-${page}`;
-            let res = await fetch(url);
+            let res = await this.mdFetch(url);
             if (!res.ok) {
                 throw new Error(`Failed to load forum page: ${res.status}`);
             }
@@ -851,7 +1042,7 @@ class MangaDex extends ComicSource {
             if (!threadId) throw new Error("This manga has no discussion thread")
 
             let threadUrl = `https://forums.mangadex.org/threads/${threadId}/page-1`
-            let page = await fetch(threadUrl)
+            let page = await this.mdFetch(threadUrl)
             if (!page.ok) throw new Error(`Failed to load forum page: ${page.status}`)
             let document = new HtmlDocument(await page.text())
             let tokenInput = document.querySelector('input[name="_xfToken"]')
@@ -866,7 +1057,7 @@ class MangaDex extends ComicSource {
             let fields = `_xfToken=${encodeURIComponent(token)}` +
                 `&message_html=${encodeURIComponent(content)}`
             if (replyTo) fields += `&quote=${encodeURIComponent(replyTo)}`
-            let response = await fetch(action, {
+            let response = await this.mdFetch(action, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
@@ -939,6 +1130,31 @@ class MangaDex extends ComicSource {
     }
 
     settings = {
+        chapter_group: {
+            title: "Chapter Grouping",
+            type: "select",
+            options: [
+                { value: "language", text: "By Language (EN / ZH / JA...)" },
+                { value: "volume_lang", text: "By Volume + Language (old)" },
+                { value: "flat", text: "Flat list (no groups)" },
+            ],
+            default: "language",
+        },
+        chapter_languages: {
+            title: "Chapter Languages Filter",
+            type: "input",
+            default: "en,zh,zh-hk,zh-tw",
+        },
+        client_id: {
+            title: "Personal Client ID",
+            type: "input",
+            default: "",
+        },
+        client_secret: {
+            title: "Personal Client Secret",
+            type: "input",
+            default: "",
+        },
         image_quality: {
             title: "Image Quality",
             type: "select",
