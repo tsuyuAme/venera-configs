@@ -66,7 +66,7 @@
 		"name": "WeLoMa", 
 		"fileName": "weloma.js", 
 		"key": "weloma", 
-		"version": "1.1.4"
+		"version": "1.1.5"
 	},
     {
         "name": "爱看漫",
@@ -114,13 +114,13 @@
         "name": "漫蛙吧",
         "fileName": "manwaba.js",
         "key": "manwaba",
-        "version": "1.0.2"
+        "version": "1.0.3"
     },
     {
         "name": "Lanraragi",
         "fileName": "lanraragi.js",
         "key": "lanraragi",
-        "version": "1.1.0"
+        "version": "1.2.0"
     },
     {
         "name": "Komga",
@@ -207,5 +207,11 @@
         "key": "mycomic",
         "version": "1.1.0",
         "description": "mycomic.com漫画源, 遇到Cloudflare验证请在源设置中登录"
+    },
+    {
+        "name": "百合会",
+        "fileName": "baihehui.js",
+        "key": "baihehui",
+        "version": "1.0.0"
     }
 ]
