@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.2.1"
+    version = "1.2.2"
 
     minAppVersion = "1.5.3"
 
@@ -52,6 +52,14 @@ class Ehentai extends ComicSource {
         if (lastEvent == newTime) {
             return;
         }
+        // `getGalleries` runs once per page, so this used to fire an extra
+        // news.php request for every page load — a 20-artist scan meant 20
+        // additional requests to a site that already throttles hard. Once per
+        // run is enough for an announcement banner.
+        if (this._ehEventChecked) {
+            return;
+        }
+        this._ehEventChecked = true;
         const res = await Network.get("https://e-hentai.org/news.php", {});
         if (res.status !== 200) {
             return;
@@ -216,6 +224,14 @@ class Ehentai extends ComicSource {
     }
 
     /**
+     * e-hentai prints upload dates as `YYYY-MM-DD HH:MM`. The list parsers used
+     * `Date.parse` to spot the date cell, which means running the date parser
+     * over every candidate string in a row — expensive, and source JS runs on
+     * the app's UI thread. A prefix test is enough.
+     */
+    _dateLikeRE = /^\d{4}-\d{2}-\d{2}/
+
+    /**
      *
      * @param url {string}
      * @param isLeaderBoard {boolean}
@@ -336,31 +352,50 @@ class Ehentai extends ComicSource {
         let document = new HtmlDocument(res.body);
         let galleries = [];
 
+        // Only one of the four layouts is on the page, but this used to run a
+        // whole-document selector scan for each of them: four full walks of a
+        // search page that can run to several hundred KB. Source JS executes on
+        // the app's UI thread, so those walks are what stall the interface.
+        // Detect the layout once and parse the rows of that layout only.
+        let compactRows = document.querySelectorAll("table.itg.gltc > tbody > tr");
+        let thumbRows = compactRows.length > 0 ? [] : document.querySelectorAll("div.gl1t");
+        let extendedRows = compactRows.length > 0 || thumbRows.length > 0
+            ? []
+            : document.querySelectorAll("table.itg.glte > tbody > tr");
+        let minimalRows = compactRows.length > 0 || thumbRows.length > 0 || extendedRows.length > 0
+            ? []
+            : document.querySelectorAll("table.itg.gltm > tbody > tr");
+
         // compact mode
-        for (let item of document.querySelectorAll("table.itg.gltc > tbody > tr")) {
+        for (let item of compactRows) {
             try {
-                let type = item.children[0 + t].children[0].text;
-                let time = item.children[1 + t].children[2].children[0].text;
-                let stars = this.getStarsFromPosition(item.children[1 + t].children[2].children[1].attributes["style"])
-                let cover = item.children[1 + t].children[1].children[0].children[0].attributes["src"];
+                // Each `.children` access crosses into the app and builds a new
+                // list, so the row's children are hoisted instead of re-read.
+                let ch = item.children;
+                let info = ch[1 + t].children;
+                let main = ch[2 + t].children;
+                let type = ch[0 + t].children[0].text;
+                let time = info[2].children[0].text;
+                let stars = this.getStarsFromPosition(info[2].children[1].attributes["style"])
+                let cover = info[1].children[0].children[0].attributes["src"];
                 if (cover[0] === 'd') {
-                    cover = item.children[1 + t].children[1].children[0].children[0].attributes["data-src"];
+                    cover = info[1].children[0].children[0].attributes["data-src"];
                 }
-                let title = item.children[2 + t].children[0].children[0].text;
-                let link = item.children[2 + t].children[0].attributes["href"];
+                let title = main[0].children[0].text;
+                let link = main[0].attributes["href"];
                 let uploader = "";
                 let pages = 0;
                 try {
                     if (url.includes("/favorites.php")) {
-                        pages = Number(item.children[1 + t].children[1].children[1].children[1].children[1].text.match(/\d+/)[0]);
+                        pages = Number(info[1].children[1].children[1].children[1].text.match(/\d+/)[0]);
                     } else {
-                        pages = Number(item.children[3 + t].children[1].text.match(/\d+/)[0]);
-                        uploader = item.children[3 + t].children[0].children[0].text;
+                        pages = Number(ch[3 + t].children[1].text.match(/\d+/)[0]);
+                        uploader = ch[3 + t].children[0].children[0].text;
                     }
                 } catch(e) {}
                 let tags = [];
                 let language = null
-                for (let node of item.children[2 + t].children[0].children[1].children) {
+                for (let node of main[0].children[1].children) {
                     let tag = node.attributes["title"]
                     if (tag.startsWith("language:")) {
                         let l = tag.split(":")[1].trim()
@@ -384,16 +419,13 @@ class Ehentai extends ComicSource {
         }
 
         // Thumbnail mode
-        for (let item of document.querySelectorAll("div.gl1t")) {
+        for (let item of thumbRows) {
             try {
                 let title = item.querySelector("a")?.text ?? "Unknown";
-                let type =
-                    item.querySelector("div.gl5t > div > div.cs")?.text ?? "Unknown";
-                let time = item.querySelectorAll("div.gl5t > div > div").find((element) => !isNaN(Date.parse(element.text)))?.text;
+                let time = item.querySelectorAll("div.gl5t > div > div").find((element) => this._dateLikeRE.test(element.text))?.text;
                 let coverPath = item.querySelector("img")?.attributes["src"] ?? "";
                 let stars = this.getStarsFromPosition(item.querySelector("div.gl5t > div > div.ir")?.attributes["style"] ?? "");
                 let link = item.querySelector("a")?.attributes["href"] ?? "";
-                let pages = Number(item.querySelectorAll("div.gl5t > div > div").find((element) => element.text.includes("page"))?.text.match(/\d+/)[0] ?? "0");
                 galleries.push(this.listComic({
                     id: link,
                     title: title,
@@ -409,17 +441,18 @@ class Ehentai extends ComicSource {
         }
 
         // Extended mode
-        for (let item of document.querySelectorAll("table.itg.glte > tbody > tr")) {
+        for (let item of extendedRows) {
             try {
+                // Was queried twice per row (once for the date, once for the
+                // page count that `listComic` never receives).
+                let meta = item.querySelectorAll("td.gl2e > div > div.gl3e > div");
                 let title = item.querySelector("td.gl2e > div > a > div > div.glink")?.text ?? "Unknown";
-                let type = item.querySelector("td.gl2e > div > div.gl3e > div.cn")?.text ?? "Unknown";
-                let time = item.querySelectorAll("td.gl2e > div > div.gl3e > div").find((element) => !isNaN(Date.parse(element.text)))?.text ?? "Unknown";
+                let time = meta.find((element) => this._dateLikeRE.test(element.text))?.text ?? "Unknown";
                 let uploader = item.querySelector("td.gl2e > div > div.gl3e > div > a")?.text ?? "Unknown";
                 let coverPath = item.querySelector("td.gl1e > div > a > img")?.attributes["src"] ?? "";
                 let stars = this.getStarsFromPosition(item.querySelector("td.gl2e > div > div.gl3e > div.ir")?.attributes["style"] ?? "");
                 let link = item.querySelector("td.gl1e > div > a")?.attributes["href"] ?? "";
                 let tags = item.querySelectorAll('div.gt, div.gtl').map((e) => e.attributes["title"] ?? "");
-                let pages = Number(item.querySelectorAll("td.gl2e > div > div.gl3e > div").find((element) => element.text.includes("page"))?.text.match(/\d+/)[0] ?? "");
                 let language = tags.find((e) => e.startsWith("language:") && !e.includes('translated'))?.split(":")[1].trim() ?? null;
                 galleries.push(this.listComic({
                     id: link,
@@ -437,11 +470,10 @@ class Ehentai extends ComicSource {
         }
 
         // minimal mode
-        for (let item of document.querySelectorAll("table.itg.gltm > tbody > tr")) {
+        for (let item of minimalRows) {
             try {
                 let title = item.querySelector("td.gl3m > a > div.glink")?.text ?? "Unknown";
-                let type = item.querySelector("td.gl1m > div.cs")?.text ?? "Unknown";
-                let time = item.querySelectorAll("td.gl2m > div").find((element) => !isNaN(Date.parse(element.text)))?.text ?? "Unknown";
+                let time = item.querySelectorAll("td.gl2m > div").find((element) => this._dateLikeRE.test(element.text))?.text ?? "Unknown";
                 let uploader = item.querySelector("td.gl5m > div > a")?.text ?? "Unknown";
                 let coverPath = item.querySelector("td.gl2m > div > div > img")?.attributes["src"];
                 if (coverPath[0] === 'd') {
