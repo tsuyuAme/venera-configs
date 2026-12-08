@@ -7,7 +7,7 @@ class Wnacg extends ComicSource {
     // unique id of the source
     key = "wnacg"
 
-    version = "1.0.7"
+    version = "1.0.8"
 
     minAppVersion = "1.0.0"
 
@@ -184,17 +184,19 @@ class Wnacg extends ComicSource {
         for (let p of info.split(/[\/,，、]/)) {
             p = p.trim()
             if (!p) continue
-            if (/頁數|页数|\d+\s*P/i.test(p)) continue
+            if (/頁數|页数|張圖片|张图片|\d+\s*P/i.test(p)) continue
             if (/分類[：:]/.test(p)) continue
-            // Date-looking fragment -> time: tag for list footer
-            if (/^\d{4}[-/年]\d{1,2}/.test(p)) {
-                let m = p.match(/(\d{4})[-/年](\d{1,2})[-/月]?(\d{1,2})?/)
-                if (m) {
-                    let timeStr = m[3] ? `${m[1]}-${Number(m[2])}-${Number(m[3])}` : `${m[1]}-${Number(m[2])}-1`
-                    tags.push("time:" + timeStr)
-                    continue
-                }
+            // The list prints the upload date inside a sentence
+            // ("32張圖片， 創建於2026-12-05 21:03:28"), so the date has to be
+            // looked for anywhere in the fragment. Requiring it to start the
+            // fragment never matched, which left every work undated and made
+            // the "uploaded within N days" filter a no-op.
+            let m = p.match(/(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})/)
+            if (m) {
+                tags.push("time:" + `${m[1]}-${Number(m[2])}-${Number(m[3])}`)
+                continue
             }
+            if (/創建於|创建于|更新於|更新于/.test(p)) continue
             if (!tags.includes(p)) tags.push(p)
         }
         return new Comic({

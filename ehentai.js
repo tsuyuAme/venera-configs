@@ -7,7 +7,7 @@ class Ehentai extends ComicSource {
     // unique id of the source
     key = "ehentai"
 
-    version = "1.2.2"
+    version = "1.2.3"
 
     minAppVersion = "1.5.3"
 
@@ -232,6 +232,72 @@ class Ehentai extends ComicSource {
     _dateLikeRE = /^\d{4}-\d{2}-\d{2}/
 
     /**
+     * Decode the few entities that show up in list markup.
+     *
+     * The DOM accessors used to hand back already-decoded text; scanning raw
+     * HTML means doing it here. `&amp;` has to be last or `&amp;lt;` would turn
+     * into `<`.
+     */
+    unescapeHtml(text) {
+        return text
+            .replace(/&#(\d+);/g, (_, d) => String.fromCharCode(Number(d)))
+            .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+            .replace(/&quot;/g, "\"")
+            .replace(/&#039;/g, "'")
+            .replace(/&apos;/g, "'")
+            .replace(/&lt;/g, "<")
+            .replace(/&gt;/g, ">")
+            .replace(/&amp;/g, "&")
+    }
+
+    /**
+     * Extended-layout row -> the arguments for `listComic`.
+     *
+     * This is the branch e-hentai and exhentai actually serve for search
+     * results, so it runs once per artist on every bulk scan. It is parsed
+     * from the row's `innerHTML` because every DOM accessor is a synchronous
+     * call into the app: `querySelector`, `getText` and `getAttributes` all
+     * hop from the JS engine to the UI thread and back, and a row needed about
+     * forty of them (one per tag for the tag list alone). Reading the HTML once
+     * costs a single hop per row.
+     *
+     * @param html {string}
+     * @returns {object?} null when the row has no gallery link
+     */
+    parseExtendedRow(html) {
+        let pick = (re) => {
+            let m = re.exec(html)
+            return m ? m[1] : null
+        }
+        let id = pick(/<a href="(https?:\/\/[^"]*\/g\/[^"]+)"/)
+        if (id == null) {
+            return null
+        }
+        let cover = pick(/<img[^>]*\ssrc="([^"]+)"/)
+        if (cover == null || cover.indexOf("data:") === 0) {
+            cover = pick(/<img[^>]*\sdata-src="([^"]+)"/) ?? cover ?? ""
+        }
+        let title = pick(/class="glink">([^<]*)</)
+        let tags = []
+        let tagRE = /class="gtl?" title="([^"]*)"/g
+        let match
+        while ((match = tagRE.exec(html)) !== null) {
+            tags.push(this.unescapeHtml(match[1]))
+        }
+        let languageTag = tags.find((e) => e.startsWith("language:") && !e.includes("translated"))
+        return {
+            id: id,
+            title: title == null ? "Unknown" : this.unescapeHtml(title).trim(),
+            cover: cover,
+            tags: tags,
+            time: (pick(/id="posted_\d+"[^>]*>([^<]*)</) ?? "Unknown").trim(),
+            stars: this.getStarsFromPosition(pick(/class="ir" style="([^"]*)"/) ?? ""),
+            uploader: this.unescapeHtml(pick(/\/uploader\/[^"]*">([^<]*)</) ?? "Unknown"),
+            language: languageTag == null ? null : languageTag.split(":")[1].trim(),
+        }
+    }
+
+    /**
      *
      * @param url {string}
      * @param isLeaderBoard {boolean}
@@ -443,27 +509,12 @@ class Ehentai extends ComicSource {
         // Extended mode
         for (let item of extendedRows) {
             try {
-                // Was queried twice per row (once for the date, once for the
-                // page count that `listComic` never receives).
-                let meta = item.querySelectorAll("td.gl2e > div > div.gl3e > div");
-                let title = item.querySelector("td.gl2e > div > a > div > div.glink")?.text ?? "Unknown";
-                let time = meta.find((element) => this._dateLikeRE.test(element.text))?.text ?? "Unknown";
-                let uploader = item.querySelector("td.gl2e > div > div.gl3e > div > a")?.text ?? "Unknown";
-                let coverPath = item.querySelector("td.gl1e > div > a > img")?.attributes["src"] ?? "";
-                let stars = this.getStarsFromPosition(item.querySelector("td.gl2e > div > div.gl3e > div.ir")?.attributes["style"] ?? "");
-                let link = item.querySelector("td.gl1e > div > a")?.attributes["href"] ?? "";
-                let tags = item.querySelectorAll('div.gt, div.gtl').map((e) => e.attributes["title"] ?? "");
-                let language = tags.find((e) => e.startsWith("language:") && !e.includes('translated'))?.split(":")[1].trim() ?? null;
-                galleries.push(this.listComic({
-                    id: link,
-                    title: title,
-                    cover: coverPath,
-                    tags: tags,
-                    time: time,
-                    stars: stars,
-                    language: language,
-                    uploader: uploader,
-                }))
+                // One `innerHTML` hop per row instead of ~40 DOM accessor hops.
+                let row = this.parseExtendedRow(item.innerHTML)
+                if (row == null) {
+                    continue
+                }
+                galleries.push(this.listComic(row))
             } catch (e) {
                 //忽视
             }
@@ -497,6 +548,12 @@ class Ehentai extends ComicSource {
 
         let nextButton = document.querySelector("a#dnext");
         let next = nextButton?.attributes["href"]
+
+        // The app keeps parsed documents alive until nine of them pile up, and
+        // each one holds a whole DOM tree for a page that can run to hundreds
+        // of KB. Releasing it here is what keeps a long scan from carrying a
+        // dozen of them around (and paying for the GC pauses that follow).
+        document.dispose()
 
         return {
             comics: galleries,

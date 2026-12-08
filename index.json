@@ -39,14 +39,14 @@
         "name": "紳士漫畫",
         "fileName": "wnacg.js",
         "key": "wnacg",
-        "version": "1.0.7",
+        "version": "1.0.8",
         "description": "紳士漫畫漫畫源, 不能使用時請嘗試更換URL"
     },
     {
         "name": "ehentai",
         "fileName": "ehentai.js",
         "key": "ehentai",
-        "version": "1.2.2"
+        "version": "1.2.3"
     },
     {
         "name": "禁漫天堂",
